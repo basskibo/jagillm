@@ -96,12 +96,24 @@ def estimate_loss(model, train_ids, val_ids, args) -> dict:
     return out
 
 
+def gpu_dtype(device: str):
+    """Which reduced precision to use for matmuls, or None for plain float32.
+
+    bfloat16 needs an Ampere-or-newer GPU (RTX 30xx/40xx, A100, compute capability 8+).
+    Older cards like Kaggle's/Colab's T4 (capability 7.5) get float16 instead. float16 has a
+    much smaller range, so tiny gradients can round to zero; the GradScaler below fixes that.
+    On CPU: float32 (bf16 was slower than fp32 in the CPU benchmark).
+    """
+    if device != "cuda":
+        return None
+    return torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+
+
 def autocast(device: str):
-    """On a GPU, run matmuls in bfloat16: ~2x faster and half the memory, same results in practice.
-    On CPU this is a no-op (bf16 was slower than fp32 in the CPU benchmark)."""
-    if device == "cuda":
-        return torch.autocast("cuda", dtype=torch.bfloat16)
-    return torch.autocast("cpu", enabled=False)
+    dtype = gpu_dtype(device)
+    if dtype is None:
+        return torch.autocast("cpu", enabled=False)
+    return torch.autocast("cuda", dtype=dtype)
 
 
 def main():
@@ -118,18 +130,23 @@ def main():
     model = GPT(cfg).to(args.device)
     # AdamW: Adam (per-weight adaptive step sizes) + weight decay (pulls weights toward 0).
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=0.1)
+    # GradScaler: multiplies the loss before backward so float16 gradients don't underflow to 0,
+    # then divides them back before the optimizer step. Does nothing unless we train in float16.
+    scaler = torch.amp.GradScaler("cuda", enabled=gpu_dtype(args.device) == torch.float16)
 
     start_step, best_val = 0, float("inf")
     if args.resume and ckpt_path.exists():
         ckpt = torch.load(ckpt_path, map_location=args.device, weights_only=False)
         model.load_state_dict(ckpt["model"])
         opt.load_state_dict(ckpt["optimizer"])  # Adam's running averages matter too
+        if "scaler" in ckpt:
+            scaler.load_state_dict(ckpt["scaler"])
         start_step, best_val = ckpt["step"] + 1, ckpt["best_val"]
         torch.set_rng_state(ckpt["rng"].cpu())
         print(f"resumed from step {ckpt['step']} (best val {best_val:.4f})")
 
     if args.device == "cuda":
-        print(f"device: {torch.cuda.get_device_name()}")
+        print(f"device: {torch.cuda.get_device_name()} ({str(gpu_dtype(args.device)).replace('torch.', '')})")
     else:
         print("device: cpu")
     print(f"{len(train_ids):,} train / {len(val_ids):,} val chars, vocab {tok.vocab_size}")
@@ -155,10 +172,12 @@ def main():
         with autocast(args.device):
             _, loss = train_model(x, y)
         opt.zero_grad(set_to_none=True)  # gradients accumulate by default; clear last step's
-        loss.backward()
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)  # back to real gradient sizes before clipping
         # Clip: if one bad batch gives a huge gradient, scale it down instead of wrecking weights.
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        scaler.step(opt)  # skips the step if float16 overflowed to inf/nan
+        scaler.update()
         tokens += x.numel()
 
         last = step == args.steps - 1
@@ -174,7 +193,8 @@ def main():
                 best_val = losses["val"]
                 torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(),
                             "config": asdict(cfg), "tokenizer": tok.state_dict(), "step": step,
-                            "best_val": best_val, "rng": torch.get_rng_state()}, ckpt_path)
+                            "best_val": best_val, "rng": torch.get_rng_state(),
+                            "scaler": scaler.state_dict()}, ckpt_path)
             t0, tokens = time.perf_counter(), 0
 
     log_file.close()

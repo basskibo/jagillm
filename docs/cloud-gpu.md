@@ -1,7 +1,27 @@
-# Training on a rented GPU (RunPod)
+# Training on a GPU
 
-First cloud job: the `big` char-level preset (6 layers, dim 384, ctx 256, 10.7M params, 5,000 steps).
-On the local CPU it runs at ~2,000 tokens/s, so ~11 hours. On a single RTX 4090 it should take minutes.
+First GPU job: the `big` char-level preset (6 layers, dim 384, ctx 256, 10.7M params, 5,000 steps).
+On the local CPU it runs at ~2,000 tokens/s, so ~11 hours (that's the overnight fallback).
+
+Order of preference: **Kaggle (free)** -> local CPU overnight (free, slow) -> RunPod (paid, fastest).
+
+## Kaggle Notebooks (free)
+
+Free NVIDIA T4 (16 GB), about 30 GPU hours a week (your quota is shown in Kaggle's settings),
+sessions up to 12 hours. The T4 has no bfloat16, so `train.py` switches to float16 + GradScaler on its own.
+
+One-time:
+1. Create a Kaggle account and verify your phone number (needed for GPU and internet in notebooks).
+
+Each run:
+1. Kaggle -> Create -> New Notebook -> File -> Import Notebook -> upload
+   [`notebooks/kaggle_charlm_big.ipynb`](../notebooks/kaggle_charlm_big.ipynb) (or paste its GitHub URL).
+2. Right panel, Settings: **Accelerator: GPU T4 x2**, **Internet: On**.
+3. **Run all**. Expect ~15-30 minutes.
+4. Output tab: download `charlm-big/` (`log.csv`, `ckpt.pt`, `samples.txt`) into `artifacts/charlm-big-kaggle/`.
+5. Stop the session (it also stops by itself when idle).
+
+# Training on a rented GPU (RunPod)
 
 ## Cost (checked 2026-12-07, third-party trackers; confirm on runpod.io before renting)
 
