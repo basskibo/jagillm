@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Large / private stuff never goes in git
+data/
+artifacts/
+checkpoints/
+*.pt
+*.safetensors
+*.bin
+*.gguf
+runs/
+wandb/
+
+# Secrets
+.env
+.env.*
+!.env.example

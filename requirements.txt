@@ -1,0 +1,3 @@
+# Installed with the CPU-only PyTorch index, see README
+torch
+numpy
