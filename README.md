@@ -3,7 +3,7 @@
 Personal LLM research project, two separate tracks:
 
 - **Track A, JagiLLM-50M**: a small decoder-only Transformer written from scratch in PyTorch (educational).
-- **Track B, JagiLLM-Coder**: an open-weight model + RAG + LoRA, specialised in Node/TS/React (practical).
+- **Track B, JagiLLM-Coder**: an open-weight model + RAG + LoRA, narrow and fast: excellent at my own daily stack, nothing general. See [docs/requirements.md](docs/requirements.md).
 
 ## Setup (CPU, Ubuntu)
 
