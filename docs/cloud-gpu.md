@@ -17,7 +17,7 @@ Each run:
 1. Kaggle -> Create -> New Notebook -> File -> Import Notebook -> upload
    [`notebooks/kaggle_charlm_big.ipynb`](../notebooks/kaggle_charlm_big.ipynb) (or paste its GitHub URL).
 2. Right panel, Settings: **Accelerator: GPU T4 x2**, **Internet: On**.
-3. **Run all**. Expect ~15-30 minutes.
+3. **Run all**. Up to ~16 minutes; early stopping usually ends it sooner.
 4. Output tab: download `charlm-big/` (`log.csv`, `ckpt.pt`, `samples.txt`) into `artifacts/charlm-big-kaggle/`.
 5. Stop the session (it also stops by itself when idle).
 

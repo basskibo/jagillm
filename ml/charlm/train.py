@@ -2,6 +2,7 @@
 
     python -m ml.charlm.train                       # defaults: ~1M params, 3000 steps
     python -m ml.charlm.train --resume              # continue from the last checkpoint
+    python -m ml.charlm.train --patience 4          # stop after 4 evals (1,000 steps) without val improvement
     python -m ml.charlm.train --steps 200 --eval-every 50   # quick smoke test
     python -m ml.charlm.train --preset big --out artifacts/charlm-big   # ~10.7M params, meant for a GPU
 
@@ -29,7 +30,9 @@ from ml.charlm.model import GPT, GPTConfig
 # Named configurations. CLI flags still override them, e.g. --preset big --steps 2000.
 PRESETS = {
     # nanoGPT's shakespeare_char setup: 6x384, ctx 256, ~10.7M params. ~15 h on my CPU, minutes on a GPU.
-    "big": dict(layers=6, dim=384, heads=6, ctx=256, dropout=0.2, batch=64, lr=1e-3, steps=5000, warmup=200),
+    # patience=4: on Kaggle it peaked at step 2,000 and only overfit afterwards (experiments/02).
+    "big": dict(layers=6, dim=384, heads=6, ctx=256, dropout=0.2, batch=64, lr=1e-3, steps=5000, warmup=200,
+                patience=4),
 }
 
 
@@ -57,6 +60,10 @@ def parse_args():
     p.add_argument("--eval-batches", type=int, default=20)
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--patience", type=int, default=0,
+                   help="early stopping: stop after this many evals without val improvement (0 = off)")
+    p.add_argument("--min-delta", type=float, default=0.0,
+                   help="early stopping: val must drop by more than this to count as an improvement")
     if preset:
         p.set_defaults(**PRESETS[preset])
     return p.parse_args()
@@ -72,6 +79,29 @@ def lr_at(step: int, args) -> float:
         return args.lr * (step + 1) / args.warmup
     progress = (step - args.warmup) / max(1, args.steps - args.warmup)
     return args.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(progress, 1.0))))
+
+
+class EarlyStopper:
+    """Stop training once validation loss stops improving.
+
+    Past that point the model is memorising the training text (train loss keeps falling,
+    val loss rises), so more steps only waste compute. Every eval calls update(); it returns
+    (improved, stop). improved = save a checkpoint, stop = end training.
+    """
+
+    def __init__(self, patience: int, min_delta: float = 0.0, best: float = float("inf")):
+        self.patience = patience
+        self.min_delta = min_delta
+        self.best = best
+        self.bad_evals = 0
+
+    def update(self, val: float) -> tuple[bool, bool]:
+        if val < self.best - self.min_delta:
+            self.best = val
+            self.bad_evals = 0
+            return True, False
+        self.bad_evals += 1
+        return False, self.patience > 0 and self.bad_evals >= self.patience
 
 
 def pick_device(name: str) -> str:
@@ -155,6 +185,7 @@ def main():
 
     log_path = out / "log.csv"
     new_log = not (args.resume and log_path.exists())
+    stopper = EarlyStopper(args.patience, args.min_delta, best=best_val)
     log_file = open(log_path, "w" if new_log else "a", newline="")
     log = csv.writer(log_file)
     if new_log:
@@ -189,13 +220,18 @@ def main():
                   f"val {losses['val']:.4f} (gap {gap:+.3f}) | {tps:,.0f} tok/s")
             log.writerow([step, f"{lr:.6g}", f"{losses['train']:.4f}", f"{losses['val']:.4f}", f"{tps:.0f}"])
             log_file.flush()
-            if losses["val"] < best_val:  # keep the checkpoint that generalises best
+            improved, stop = stopper.update(losses["val"])
+            if improved:  # keep the checkpoint that generalises best
                 best_val = losses["val"]
                 torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(),
                             "config": asdict(cfg), "tokenizer": tok.state_dict(), "step": step,
                             "best_val": best_val, "rng": torch.get_rng_state(),
                             "scaler": scaler.state_dict()}, ckpt_path)
             t0, tokens = time.perf_counter(), 0
+            if stop:
+                print(f"early stop: val hasn't improved for {stopper.bad_evals} evals "
+                      f"({stopper.bad_evals * args.eval_every} steps), best {best_val:.4f}")
+                break
 
     log_file.close()
     print(f"\nbest val loss {best_val:.4f} -> {ckpt_path}")

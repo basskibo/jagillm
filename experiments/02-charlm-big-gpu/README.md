@@ -21,3 +21,6 @@ Takeaways:
 
 The checkpoint (129 MB) stayed on Kaggle (Output tab of version 2); `log.csv` and `samples.txt` were copied
 from the run log.
+
+Follow-up: added early stopping (`--patience`, on by default in the `big` preset with patience 4 = 1,000
+steps). Replaying this run's val losses, it would have stopped at step 3,000 and kept the step-2,000 weights.

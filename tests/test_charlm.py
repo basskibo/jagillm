@@ -76,3 +76,29 @@ def test_can_overfit_one_batch():
         loss.backward()
         opt.step()
     assert loss.item() < 0.1
+
+
+def test_early_stopper_replays_the_kaggle_run():
+    """Val losses from experiments/02 (big model on a T4): best at step 2000, then it only got worse."""
+    from ml.charlm.train import EarlyStopper
+
+    vals = [4.17, 2.22, 1.77, 1.61, 1.54, 1.50, 1.479, 1.478, 1.457, 1.479, 1.493, 1.513, 1.545, 1.556]
+    stopper = EarlyStopper(patience=4)
+    for i, v in enumerate(vals):
+        improved, stop = stopper.update(v)
+        if stop:
+            break
+    assert stopper.best == 1.457
+    assert i * 250 == 3000  # stops at step 3,000 instead of running to 5,000
+
+
+def test_early_stopper_off_and_min_delta():
+    from ml.charlm.train import EarlyStopper
+
+    off = EarlyStopper(patience=0)
+    assert all(not off.update(v)[1] for v in [1.0, 2.0, 3.0, 4.0, 5.0])
+
+    picky = EarlyStopper(patience=2, min_delta=0.01)
+    assert picky.update(1.50) == (True, False)
+    assert picky.update(1.495) == (False, False)  # better, but by less than min_delta
+    assert picky.update(1.494) == (False, True)
