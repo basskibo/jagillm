@@ -27,7 +27,7 @@ The CPU index avoids downloading several GB of CUDA libraries this machine can't
 mkdir -p data/tinyshakespeare
 curl -sSfL -o data/tinyshakespeare/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 python -m pytest -q                                 # causal mask, attention, init, overfit checks
-python -m ml.charlm.train                           # ~0.9M params, 3000 steps, ~30 min on CPU
+python -m ml.charlm.train                           # ~1.8M params, 3000 steps, ~35 min on CPU
 python -m ml.charlm.generate --prompt "ROMEO:"
 ```
 
