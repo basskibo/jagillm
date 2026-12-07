@@ -22,7 +22,7 @@ def main():
     if args.seed is not None:
         torch.manual_seed(args.seed)
 
-    ckpt = torch.load(args.ckpt, weights_only=False)
+    ckpt = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     tok = CharTokenizer.from_state_dict(ckpt["tokenizer"])
     model = GPT(GPTConfig(**ckpt["config"]))
     model.load_state_dict(ckpt["model"])

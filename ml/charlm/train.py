@@ -3,6 +3,7 @@
     python -m ml.charlm.train                       # defaults: ~1M params, 3000 steps
     python -m ml.charlm.train --resume              # continue from the last checkpoint
     python -m ml.charlm.train --steps 200 --eval-every 50   # quick smoke test
+    python -m ml.charlm.train --preset big --out artifacts/charlm-big   # ~10.7M params, meant for a GPU
 
 One training step:
     1. take a random batch of text windows                     (data)
@@ -25,8 +26,22 @@ from ml.charlm.data import get_batch, load_splits
 from ml.charlm.model import GPT, GPTConfig
 
 
+# Named configurations. CLI flags still override them, e.g. --preset big --steps 2000.
+PRESETS = {
+    # nanoGPT's shakespeare_char setup: 6x384, ctx 256, ~10.7M params. ~15 h on my CPU, minutes on a GPU.
+    "big": dict(layers=6, dim=384, heads=6, ctx=256, dropout=0.2, batch=64, lr=1e-3, steps=5000, warmup=200),
+}
+
+
 def parse_args():
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--preset", choices=sorted(PRESETS))
+    preset = pre.parse_known_args()[0].preset
+
     p = argparse.ArgumentParser()
+    p.add_argument("--preset", choices=sorted(PRESETS))
+    p.add_argument("--device", default="auto", help="auto | cpu | cuda")
+    p.add_argument("--compile", action="store_true", help="torch.compile the model (GPU, PyTorch 2+)")
     p.add_argument("--data", default="data/tinyshakespeare/input.txt")
     p.add_argument("--out", default="artifacts/charlm")
     p.add_argument("--ctx", type=int, default=128)
@@ -42,6 +57,8 @@ def parse_args():
     p.add_argument("--eval-batches", type=int, default=20)
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--resume", action="store_true")
+    if preset:
+        p.set_defaults(**PRESETS[preset])
     return p.parse_args()
 
 
@@ -57,21 +74,39 @@ def lr_at(step: int, args) -> float:
     return args.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(progress, 1.0))))
 
 
+def pick_device(name: str) -> str:
+    if name == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return name
+
+
 @torch.no_grad()
 def estimate_loss(model, train_ids, val_ids, args) -> dict:
     model.eval()  # turns dropout off so the measurement is deterministic
     out = {}
     for name, ids in (("train", train_ids), ("val", val_ids)):
         gen = torch.Generator().manual_seed(0)  # same batches every eval -> comparable numbers
-        losses = [model(*get_batch(ids, args.batch, args.ctx, gen))[1].item()
-                  for _ in range(args.eval_batches)]
+        losses = []
+        for _ in range(args.eval_batches):
+            x, y = (t.to(args.device) for t in get_batch(ids, args.batch, args.ctx, gen))
+            with autocast(args.device):
+                losses.append(model(x, y)[1].item())
         out[name] = sum(losses) / len(losses)
     model.train()
     return out
 
 
+def autocast(device: str):
+    """On a GPU, run matmuls in bfloat16: ~2x faster and half the memory, same results in practice.
+    On CPU this is a no-op (bf16 was slower than fp32 in the CPU benchmark)."""
+    if device == "cuda":
+        return torch.autocast("cuda", dtype=torch.bfloat16)
+    return torch.autocast("cpu", enabled=False)
+
+
 def main():
     args = parse_args()
+    args.device = pick_device(args.device)
     torch.manual_seed(args.seed)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -80,19 +115,23 @@ def main():
     tok, train_ids, val_ids = load_splits(args.data)
     cfg = GPTConfig(vocab_size=tok.vocab_size, ctx=args.ctx, dim=args.dim,
                     layers=args.layers, heads=args.heads, dropout=args.dropout)
-    model = GPT(cfg)
+    model = GPT(cfg).to(args.device)
     # AdamW: Adam (per-weight adaptive step sizes) + weight decay (pulls weights toward 0).
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=0.1)
 
     start_step, best_val = 0, float("inf")
     if args.resume and ckpt_path.exists():
-        ckpt = torch.load(ckpt_path, weights_only=False)
+        ckpt = torch.load(ckpt_path, map_location=args.device, weights_only=False)
         model.load_state_dict(ckpt["model"])
         opt.load_state_dict(ckpt["optimizer"])  # Adam's running averages matter too
         start_step, best_val = ckpt["step"] + 1, ckpt["best_val"]
-        torch.set_rng_state(ckpt["rng"])
+        torch.set_rng_state(ckpt["rng"].cpu())
         print(f"resumed from step {ckpt['step']} (best val {best_val:.4f})")
 
+    if args.device == "cuda":
+        print(f"device: {torch.cuda.get_device_name()}")
+    else:
+        print("device: cpu")
     print(f"{len(train_ids):,} train / {len(val_ids):,} val chars, vocab {tok.vocab_size}")
     print(f"model {model.num_params()/1e6:.2f}M params | {asdict(cfg)}")
     print(f"untrained loss should be ~ln({tok.vocab_size}) = {math.log(tok.vocab_size):.3f}\n")
@@ -104,6 +143,7 @@ def main():
     if new_log:
         log.writerow(["step", "lr", "train_loss", "val_loss", "tokens_per_s"])
 
+    train_model = torch.compile(model) if args.compile else model  # first steps are slow while it compiles
     model.train()
     t0, tokens = time.perf_counter(), 0
     for step in range(start_step, args.steps):
@@ -111,8 +151,9 @@ def main():
         for group in opt.param_groups:
             group["lr"] = lr
 
-        x, y = get_batch(train_ids, args.batch, args.ctx)
-        _, loss = model(x, y)
+        x, y = (t.to(args.device, non_blocking=True) for t in get_batch(train_ids, args.batch, args.ctx))
+        with autocast(args.device):
+            _, loss = train_model(x, y)
         opt.zero_grad(set_to_none=True)  # gradients accumulate by default; clear last step's
         loss.backward()
         # Clip: if one bad batch gives a huge gradient, scale it down instead of wrecking weights.
