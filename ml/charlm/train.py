@@ -1,0 +1,145 @@
+"""Train the character-level GPT.
+
+    python -m ml.charlm.train                       # defaults: ~1M params, 3000 steps
+    python -m ml.charlm.train --resume              # continue from the last checkpoint
+    python -m ml.charlm.train --steps 200 --eval-every 50   # quick smoke test
+
+One training step:
+    1. take a random batch of text windows                     (data)
+    2. forward pass: predict the next char at every position   -> loss
+    3. backward pass: autograd computes d(loss)/d(every weight)
+    4. optimizer step: nudge every weight against its gradient
+Repeat thousands of times. Every --eval-every steps, measure loss on text the model never
+trains on (validation). Train loss falling while val loss rises = memorising, not learning.
+"""
+import argparse
+import csv
+import math
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+
+from ml.charlm.data import get_batch, load_splits
+from ml.charlm.model import GPT, GPTConfig
+
+
+def parse_args():
+    p = argparse.ArgumentParser()
+    p.add_argument("--data", default="data/tinyshakespeare/input.txt")
+    p.add_argument("--out", default="artifacts/charlm")
+    p.add_argument("--ctx", type=int, default=128)
+    p.add_argument("--dim", type=int, default=192)
+    p.add_argument("--layers", type=int, default=4)
+    p.add_argument("--heads", type=int, default=4)
+    p.add_argument("--dropout", type=float, default=0.1)
+    p.add_argument("--batch", type=int, default=32)
+    p.add_argument("--steps", type=int, default=3000)
+    p.add_argument("--lr", type=float, default=2e-3)
+    p.add_argument("--warmup", type=int, default=100)
+    p.add_argument("--eval-every", type=int, default=250)
+    p.add_argument("--eval-batches", type=int, default=20)
+    p.add_argument("--seed", type=int, default=1337)
+    p.add_argument("--resume", action="store_true")
+    return p.parse_args()
+
+
+def lr_at(step: int, args) -> float:
+    """Linear warm-up, then cosine decay to 10% of the peak.
+
+    Warm-up: early gradients are noisy and Adam's statistics are empty, so big steps can
+    blow the model up. Decay: near the end, small steps settle into a good minimum.
+    """
+    if step < args.warmup:
+        return args.lr * (step + 1) / args.warmup
+    progress = (step - args.warmup) / max(1, args.steps - args.warmup)
+    return args.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(progress, 1.0))))
+
+
+@torch.no_grad()
+def estimate_loss(model, train_ids, val_ids, args) -> dict:
+    model.eval()  # turns dropout off so the measurement is deterministic
+    out = {}
+    for name, ids in (("train", train_ids), ("val", val_ids)):
+        gen = torch.Generator().manual_seed(0)  # same batches every eval -> comparable numbers
+        losses = [model(*get_batch(ids, args.batch, args.ctx, gen))[1].item()
+                  for _ in range(args.eval_batches)]
+        out[name] = sum(losses) / len(losses)
+    model.train()
+    return out
+
+
+def main():
+    args = parse_args()
+    torch.manual_seed(args.seed)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    ckpt_path = out / "ckpt.pt"
+
+    tok, train_ids, val_ids = load_splits(args.data)
+    cfg = GPTConfig(vocab_size=tok.vocab_size, ctx=args.ctx, dim=args.dim,
+                    layers=args.layers, heads=args.heads, dropout=args.dropout)
+    model = GPT(cfg)
+    # AdamW: Adam (per-weight adaptive step sizes) + weight decay (pulls weights toward 0).
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=0.1)
+
+    start_step, best_val = 0, float("inf")
+    if args.resume and ckpt_path.exists():
+        ckpt = torch.load(ckpt_path, weights_only=False)
+        model.load_state_dict(ckpt["model"])
+        opt.load_state_dict(ckpt["optimizer"])  # Adam's running averages matter too
+        start_step, best_val = ckpt["step"] + 1, ckpt["best_val"]
+        torch.set_rng_state(ckpt["rng"])
+        print(f"resumed from step {ckpt['step']} (best val {best_val:.4f})")
+
+    print(f"{len(train_ids):,} train / {len(val_ids):,} val chars, vocab {tok.vocab_size}")
+    print(f"model {model.num_params()/1e6:.2f}M params | {asdict(cfg)}")
+    print(f"untrained loss should be ~ln({tok.vocab_size}) = {math.log(tok.vocab_size):.3f}\n")
+
+    log_path = out / "log.csv"
+    new_log = not (args.resume and log_path.exists())
+    log_file = open(log_path, "w" if new_log else "a", newline="")
+    log = csv.writer(log_file)
+    if new_log:
+        log.writerow(["step", "lr", "train_loss", "val_loss", "tokens_per_s"])
+
+    model.train()
+    t0, tokens = time.perf_counter(), 0
+    for step in range(start_step, args.steps):
+        lr = lr_at(step, args)
+        for group in opt.param_groups:
+            group["lr"] = lr
+
+        x, y = get_batch(train_ids, args.batch, args.ctx)
+        _, loss = model(x, y)
+        opt.zero_grad(set_to_none=True)  # gradients accumulate by default; clear last step's
+        loss.backward()
+        # Clip: if one bad batch gives a huge gradient, scale it down instead of wrecking weights.
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        tokens += x.numel()
+
+        last = step == args.steps - 1
+        if step % args.eval_every == 0 or last:
+            tps = tokens / (time.perf_counter() - t0)
+            losses = estimate_loss(model, train_ids, val_ids, args)
+            gap = losses["val"] - losses["train"]
+            print(f"step {step:5d} | lr {lr:.2e} | train {losses['train']:.4f} | "
+                  f"val {losses['val']:.4f} (gap {gap:+.3f}) | {tps:,.0f} tok/s")
+            log.writerow([step, f"{lr:.6g}", f"{losses['train']:.4f}", f"{losses['val']:.4f}", f"{tps:.0f}"])
+            log_file.flush()
+            if losses["val"] < best_val:  # keep the checkpoint that generalises best
+                best_val = losses["val"]
+                torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(),
+                            "config": asdict(cfg), "tokenizer": tok.state_dict(), "step": step,
+                            "best_val": best_val, "rng": torch.get_rng_state()}, ckpt_path)
+            t0, tokens = time.perf_counter(), 0
+
+    log_file.close()
+    print(f"\nbest val loss {best_val:.4f} -> {ckpt_path}")
+    print("sample:  python -m ml.charlm.generate --prompt 'ROMEO:'")
+
+
+if __name__ == "__main__":
+    main()

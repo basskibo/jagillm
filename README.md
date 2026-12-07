@@ -20,3 +20,20 @@ python scripts/bench_cpu.py
 The CPU index avoids downloading several GB of CUDA libraries this machine can't use.
 
 `data/`, `artifacts/` and checkpoints are git-ignored. Never commit weights, datasets or secrets.
+
+## Milestone 1: character-level GPT (`ml/charlm/`)
+
+```bash
+mkdir -p data/tinyshakespeare
+curl -sSfL -o data/tinyshakespeare/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+python -m pytest -q                                 # causal mask, attention, init, overfit checks
+python -m ml.charlm.train                           # ~0.9M params, 3000 steps, ~30 min on CPU
+python -m ml.charlm.generate --prompt "ROMEO:"
+```
+
+| File | What it does |
+|---|---|
+| `data.py` | char tokenizer, 90/10 split by position, random next-char batches |
+| `model.py` | GPT written by hand: embeddings, causal self-attention, MLP, pre-norm residual blocks |
+| `train.py` | AdamW, warm-up + cosine LR, grad clipping, val loss, best checkpoint, `--resume`, `log.csv` |
+| `generate.py` | autoregressive sampling with temperature / top-k |
