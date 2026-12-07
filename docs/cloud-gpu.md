@@ -15,13 +15,13 @@ A whole session (setup + training + copying results back) should be well under a
 ## One-time setup (you do this, in the browser)
 
 1. Create an account on runpod.io and add the minimum credit.
-2. Settings -> SSH Public Keys: paste your public key (`cat ~/.ssh/id_ed25519.pub`).
+2. Settings -> SSH Public Keys: paste your public key (`cat ~/.ssh/id_rsa.pub` on this machine).
 
 ## Each run
 
 1. **Deploy a pod**: Pods -> Deploy -> Community Cloud -> RTX 4090 -> template "RunPod PyTorch" (has
    PyTorch + CUDA). Container disk 20 GB is enough. Deploy.
-2. **Connect**: the pod's Connect tab shows an SSH command (`ssh root@<ip> -p <port> -i ~/.ssh/id_ed25519`).
+2. **Connect**: the pod's Connect tab shows an SSH command (`ssh root@<ip> -p <port> -i ~/.ssh/id_rsa`).
 3. **On the pod**:
 
    ```bash
