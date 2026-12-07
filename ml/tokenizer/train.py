@@ -18,14 +18,23 @@ def main():
     p.add_argument("--vocab", type=int, default=1024)
     p.add_argument("--out", required=True)
     p.add_argument("--max-chars", type=int, default=0, help="train on at most this many characters (0 = all)")
+    p.add_argument("--heldout", help="separate file to measure compression on (default: last 10%% of --data)")
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args()
 
-    text = Path(args.data).read_text(encoding="utf-8")
-    split = int(len(text) * 0.9)
-    train_text, held_out = text[:split], text[split:]
     if args.max_chars:
-        train_text = train_text[: args.max_chars]
+        # Read only the first N characters: loading a multi-GB corpus as one Python string (plus
+        # slices of it) is what got the first TinyStories run killed for running out of memory.
+        with open(args.data, encoding="utf-8") as f:
+            train_text = f.read(args.max_chars)
+        held_out = Path(args.heldout).read_text(encoding="utf-8") if args.heldout else None
+        assert held_out is not None, "--max-chars needs --heldout"
+    else:
+        text = Path(args.data).read_text(encoding="utf-8")
+        split = int(len(text) * 0.9)
+        train_text, held_out = text[:split], text[split:]
+        if args.heldout:
+            held_out = Path(args.heldout).read_text(encoding="utf-8")
 
     tok = BPETokenizer()
     t0 = time.perf_counter()

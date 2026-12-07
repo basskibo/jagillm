@@ -76,3 +76,14 @@ def test_training_is_deterministic():
     a.train(SAMPLE, vocab_size=320)
     b.train(SAMPLE, vocab_size=320)
     assert a.merges == b.merges
+
+
+def test_doc_batches_streams_without_losing_or_splitting_docs(tmp_path):
+    from ml.data.prepare import EOT, doc_batches
+
+    docs = [f"Story number {i}. " + "word " * (i % 7) for i in range(53)]
+    path = tmp_path / "corpus.txt"
+    path.write_text(f"\n{EOT}\n".join(docs) + f"\n{EOT}\n")
+    # tiny read pieces force stories to be cut at piece boundaries
+    got = [d for batch in doc_batches(path, batch_docs=10, read_chars=37) for d in batch]
+    assert got == [d.strip() for d in docs]
