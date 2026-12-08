@@ -1,0 +1,29 @@
+# step 12206, val loss 1.2506, 27.8M params
+# prompt "Once upon a time", temperature 0.8, seed 7
+
+Once upon a time, there was a famous cat. The cat could polish things very well. Every day, the cat would polish a calendar on the wall. The calendar had a big, shiny star.
+One day, the cat was polishing the calendar on the wall. Suddenly, the calendar started to shine very bright. The cat was very surprised. The calendar showed that it was magic!
+The magic calendar made the door shine even more. The cat and the magic calendar went on a long trip. They saw many fun things, like big animals and fun things. The cat was very happy and thanked the magic calendar. They both knew that their hard work and their friendship was full of surprises.
+
+---
+
+Once upon a time, there was a little girl named Lucy. She lived in a small house with her mom and dad. Lucy had a big brother named Tom. Tom was a wealthy boy who had many toys and a big garden.
+One day, Tom and Lucy were playing in the garden. Tom saw a big bug and wanted to touch it. Lucy wanted to help her brother. She said, "No, Tom! That is not a toy. It can hurt you. We should delay playing near the garden."
+Tom listened to Lucy and they both played near the garden. They had a fun day together. When it was time to go inside, Tom said goodbye to Lucy. Lucy smiled and said, "You're welcome, Tom. I hope we can play again soon."
+The moral of the story is: We should always listen to our parents and help each other when we can.
+
+---
+
+Once upon a time, there was a boy named Tim. He had a big dream. He thought, "I want to do something crazy!" So, he decided to paint a picture.
+Tim painted a big sun. He saw a tree with happy flowers. The pictures were colorful and fun. He painted a tree with tree leaves. The tree looked very nice. Tim felt good!
+But then, something unexpected happened. The tree began to talk! The tree said, "Thank you for painting my tree. I am a magic tree." Tim was very surprised. He painted the tree every day and it became his friend. And they lived happily ever after.
+
+# prompt "Tom and Lily went to the park. Lily saw a big dog and", temperature 0.7, seed 3
+
+Tom and Lily went to the park. Lily saw a big dog and pointed. "Look, Tom! A big dog!" she said. Tom looked and saw the dog too. They both laughed and waved to the dog. They played with the dog for a while. Then, they went home to tell their mom about their fun day.
+
+---
+
+Tom and Lily went to the park. Lily saw a big dog and wanted to pet it. She said to Tom, "Let's go and say hi to the dog. Maybe the dog will hear us."
+Tom and Lily walked to the dog. They said hello and smiled. The dog wagged its tail and licked their hands. They said hello and asked the dog's owner if he was okay. The owner said, "Thank you, kids. This is an honest dog. He likes to play and have fun."
+Tom and Lily said goodbye to the dog and the owner. They went back to their toys. They were happy. They had made a new friend.
